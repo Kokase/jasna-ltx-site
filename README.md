@@ -19,7 +19,7 @@
    - 直连 **Aria2 RPC**、**115 云下载**。
 4. **全自动云端同步（无需手动干预）**：
    - 内置 `scripts/sync.js` 同步引擎，自动比对源头最新发布的 LTX 压制种子。
-   - 内置 `.github/workflows/sync.yml`，在 GitHub Actions 云端**每 6 小时自动巡检一次**，发现新资源自动入库并触发 Cloudflare 自动部署。
+   - 内置 `.github/workflows/sync.yml`，由 GitHub Actions **每 5 分鐘排程一次**；連結資料有變更時先提交，再由 Cloudflare 部署。
 
 ---
 
@@ -38,7 +38,7 @@ jasna-ltx/
 │   └── sync.js                 # 全自动数据更新同步引擎
 ├── .github/
 │   └── workflows/
-│       └── sync.yml            # GitHub Actions 云端定时作业（每 6 小时自动跑）
+│       └── sync.yml            # GitHub Actions 定時工作（每 5 分鐘排程）
 ├── wrangler.toml               # Cloudflare Workers 設定檔
 └── README.md
 ```
@@ -90,14 +90,16 @@ npm run deploy
 ### 第三步：啟用及驗證自動同步
 
 - Fork 後，在 GitHub Actions 頁面啟用 Actions，再開啟 `sync.yml` 並選擇 **Enable workflow**；fork 的排程 workflow 預設停用。
-- `.github/workflows/sync.yml` 每六小時先合併 `imports/sync-source.json`，再執行 `scripts/sync_javdb.py`。排程為 UTC `0 */6 * * *`，即台北時間 02:00、08:00、14:00、20:00；實際開始時間可能因 GitHub 排隊而延遲。
-- `POST /api/sync` 或 GitHub 的 **Run workflow** 可手動觸發同一流程。API 回應成功只代表已觸發，完整結果須查看該次 Actions run。
-- Workflow 發現資料變更後會提交到 `Kokase/jasna-ltx-site` 的 `main`，再由 Cloudflare 自動構建及部署。沒有新增項目時，既有資料的補錄仍會逐批執行。
+- `.github/workflows/sync.yml` 每 5 分鐘排程連結同步（UTC `*/5 * * * *`）。GitHub 可能延遲啟動；亦可用 **Run workflow** 手動執行。此 workflow 唔執行 JavDB 採集或 JSON 匯入。
+- Workflow 只提交有變更嘅 `data/nyaa-incoming.json` 同 `data/movies.json`，再由連接 Git 嘅 Cloudflare Workers 部署。來源無法回傳有效 RSS 時，job 會失敗，而唔係當成無新資料。
 
+### 連結同步範圍
 
-### 同步範圍及圖片載入
+`scripts/sync.js` 用 RSS 提供嘅 `nyaa:infoHash` 建立 magnet，唔下載 `.torrent`，亦唔會將 HTTPS `.torrent` URL 當成 ed2k。候選先留喺 `data/nyaa-incoming.json`，只會按唯一番号補入主目錄中未有連結嘅作品。只統一大小寫同番号分隔符，保留數字及前置零；有歧義嘅配對唔會入庫。新連結會標為待確認，已有連結、作品名稱同圖片保持不變。未配對嘅候選會保留，下次同步可以再配對。
 
-workflow 的 JavDB 步驟只從首頁、SIRO 及 GANA 分類頁挑選作品，每次最多新增 20 筆。新增項目是作品資料，下載連結仍然留空；這不是參考站的完整資料鏡像。JSON 合併步驟則只使用你提交至 `imports/sync-source.json` 的值，不會自行搜尋圖片或下載連結。
+本機可用 `node scripts/sync.js --dry-run` 檢查真實 RSS 同預計補入數量，唔會寫入資料；`rss` 係回傳項目數、`usable` 係格式有效嘅連結數、`added`／`repaired` 係暫存變更數，`filled` 係會補入作品庫嘅數量。
+
+### 圖片載入
 
 作品列表每批顯示 24 張卡片，接近頁尾 300px 時追加下一批。海報及側欄頭像只在接近可視範圍時建立圖片元素，離開範圍後卸載；文字卡片及其尺寸保留，向上捲動時圖片重新載入。這限制了活躍圖片數量，但不會清除瀏覽器自行管理的圖片快取。
 
@@ -126,9 +128,11 @@ python3 scripts/import_json.py work/imports/export.json --apply --report work/im
 
 `--apply` 有實際變更時，會先把原檔逐 byte 備份到 `work/import-backups/`，再以同目錄暫存檔原子替換；如讀取後發現目標檔已改動，會停止並要求重新預覽。備份路徑寫入報告，備份及匯出工作目錄已排除於 Git，亦不在公開 assets 白名單內。`--target PATH` 可指定另一份資料檔作測試。
 
-匯入不修改 API、KV、secret 或六小時排程；現有自動同步仍會按番号略過已收錄作品。套用及測試後，檢查 `git diff -- data/movies.json`，再提交正式資料變更，Cloudflare 才會部署該份資料。請先更新本機 `main`，並避免在同一 checkout 同時執行匯入及同步程式。
+匯入不修改 API、KV、secret 或 GitHub Actions 排程；連結同步唔會覆蓋已有連結。套用及測試後，檢查 `git diff -- data/movies.json`，再提交正式資料變更，Cloudflare 才會部署該份資料。請先更新本機 `main`，並避免在同一 checkout 同時執行匯入及同步程式。
 
 ### API 更新時合併 JSON 及排查缺漏
+
+以下係舊版 JSON 匯入 workflow 嘅設定。現行連結同步 workflow 冇宣告 Worker 傳入嘅 dispatch inputs；要手動執行連結同步，請用 GitHub Actions 嘅 **Run workflow**。本機 JSON 匯入及唯讀 audit 仍係獨立功能。
 
 固定來源為 `imports/sync-source.json`，目前以既有 4,330 筆基本資料快照建立。之後把你提供的新 JSON 更新到此路徑並提交至 `main`，便可由同一個 API 或排程執行。來源檔只供 workflow 使用，不會複製到公開 assets；`source` 欄位只記錄出處，不會用來抓取外站。
 
@@ -160,7 +164,7 @@ API 的原有回應格式保留，POST 成功仍只表示已觸發 Actions。wor
 
 設定選單 →「自動採集設定」可儲存全站共用嘅開關、UTC+8 基準時間、頻率及 `overwriteExisting`。設定存在 `LTX_KV`，關閉瀏覽器後仍會生效；預設沿用每 6 小時一次，即 UTC+8 的 02:00、08:00、14:00、20:00，並啟用已有內容更新。
 
-Cloudflare Cron 每 5 分鐘檢查排程，到期後透過原有 server-side `GITHUB_TOKEN` 觸發 `sync.yml`；GitHub 原本固定 cron 已移除，避免重複執行。`GET /api/sync-settings` 回傳設定、預計下次時間及最近成功 dispatch 時間，唔代表 Actions 工作已完成。Cron 初次部署或修改可能需約 15 分鐘傳播，Actions 啟動亦可能延遲。
+Cloudflare Cron 每 5 分鐘檢查 Worker 設定；但現行連結 workflow 係由 GitHub 固定排程執行，唔受呢個設定控制。`GET /api/sync-settings` 回傳設定、預計下次時間及最近成功 dispatch 時間，唔代表 Actions 工作已完成。
 
 `POST /api/sync-settings` 以 `Authorization: Bearer <GitHub token>` 驗證帳戶對 `Kokase/jasna-ltx-site` 有寫入權限，body 為 `{ "enabled": true, "intervalHours": 6, "time": "02:00", "overwriteExisting": true }`。頻率支援 1、2、3、4、6、8、12、24 小時；時間以 5 分鐘為單位。Token 只傳至 GitHub 驗證，唔會寫入 KV 或瀏覽器儲存空間。Fine-grained Token 需要選取此 repo 及 Metadata read；驗證帳戶本身必須具備 repo write access，唔需要新增 Cloudflare secret。
 

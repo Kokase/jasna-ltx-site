@@ -2,7 +2,7 @@ name: 自动同步 Jasna-LTX 资源并部署
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch: {}
   push:
     branches: [main]
@@ -32,10 +32,10 @@ jobs:
         with:
           node-version: '22'
 
-      - name: 运行同步脚本
-        id: sync
-        continue-on-error: true
-        run: node scripts/sync.js
+      - name: 采集链接并补齐作品库
+        run: |
+          node --test tests/nyaa-sync.test.mjs
+          node scripts/sync.js
         env:
           NYAA_BASE: ${{ vars.NYAA_BASE || 'https://sukebei.nyaa.si' }}
           NYAA_QUERY: ${{ vars.NYAA_QUERY || 'LTX' }}
@@ -44,7 +44,7 @@ jobs:
       - name: 检查是否有变更
         id: verify
         run: |
-          if git diff --quiet && git diff --cached --quiet; then
+          if git diff --quiet -- data/nyaa-incoming.json data/movies.json; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "没有新资源"
           else
@@ -57,6 +57,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/movies.json
-          git commit -m "chore: 自动同步 LTX 资源 $(date -u +%Y-%m-%dT%H:%M:%SZ) [skip ci]" || echo "无变更可提交"
+          git add -- data/nyaa-incoming.json data/movies.json
+          git commit -m "chore: sync LTX download links [skip ci]"
           git push
